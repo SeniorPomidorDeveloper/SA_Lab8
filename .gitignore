@@ -1,0 +1,13 @@
+.vagrant/
+.ansible/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.molecule/
+logs/
+*.log
+vault-password
+vault.yml
+*.key
+*.pem

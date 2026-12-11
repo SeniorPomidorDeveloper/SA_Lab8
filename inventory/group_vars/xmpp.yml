@@ -1,0 +1,6 @@
+---
+lab_xmpp_seed: xmpp-01
+lab_xmpp_joiner: xmpp-02
+lab_xmpp_users:
+  - alice
+  - bob

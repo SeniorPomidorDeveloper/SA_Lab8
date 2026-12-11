@@ -1,0 +1,3 @@
+---
+ejabberd_node: ejabberd@xmpp-01.lab.test
+ejabberd_sql_pool_size: 5

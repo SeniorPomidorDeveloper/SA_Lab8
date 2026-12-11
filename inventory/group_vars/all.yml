@@ -1,0 +1,14 @@
+---
+ansible_user: vagrant
+ansible_ssh_private_key_file: "{{ inventory_dir }}/../.vagrant/machines/{{ inventory_hostname }}/virtualbox/private_key"
+ansible_ssh_common_args: "-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile={{ (inventory_dir ~ '/../.vagrant/lab8-known-hosts') | quote }}"
+lab_control_address: 192.168.56.1
+lab_vagrant_nat_gateway: 10.0.2.2
+lab_xmpp_clients_cidr: 192.168.56.0/24
+lab_dns_suffix: lab.test
+lab_xmpp_domain: chat.lab.test
+lab_xmpp_port: 5222
+lab_erlang_port: 5210
+lab_postgresql_port: 5432
+lab_postgresql_database: ejabberd
+lab_postgresql_user: ejabberd
