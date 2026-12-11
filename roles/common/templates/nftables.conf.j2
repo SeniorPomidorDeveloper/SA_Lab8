@@ -1,0 +1,21 @@
+flush ruleset
+table inet lab_filter {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iifname "lo" accept
+        ct state established,related accept
+        ip protocol icmp accept
+        meta l4proto ipv6-icmp accept
+        udp sport 67 udp dport 68 accept
+        ip saddr { {{ lab_control_address }}, {{ lab_vagrant_nat_gateway }} } tcp dport 22 accept
+{% if inventory_hostname in groups['xmpp'] %}
+        ip saddr {{ lab_xmpp_clients_cidr }} tcp dport {{ lab_xmpp_port }} accept
+        ip saddr { {{ groups['xmpp'] | reject('equalto', inventory_hostname) | map('extract', hostvars, 'ansible_host') | join(', ') }} } tcp dport {{ lab_erlang_port }} accept
+{% else %}
+        ip saddr { {{ groups['xmpp'] | map('extract', hostvars, 'ansible_host') | join(', ') }} } tcp dport {{ lab_postgresql_port }} accept
+{% endif %}
+    }
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+    }
+}

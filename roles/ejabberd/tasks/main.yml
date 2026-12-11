@@ -1,0 +1,82 @@
+---
+- name: Install ejabberd and native PostgreSQL support
+  ansible.builtin.apt:
+    name:
+      - ejabberd
+      - erlang-p1-pgsql
+    state: present
+    install_recommends: false
+    policy_rc_d: 101
+
+- name: Install the shared Erlang cookie
+  ansible.builtin.copy:
+    content: "{{ vault_erlang_cookie }}\n"
+    dest: /var/lib/ejabberd/.erlang.cookie
+    owner: ejabberd
+    group: ejabberd
+    mode: "0400"
+  no_log: true
+  diff: false
+  notify: Restart ejabberd
+
+- name: Install the node certificate and key
+  ansible.builtin.copy:
+    content: "{{ vault_tls[inventory_hostname] }}"
+    dest: /etc/ejabberd/lab-server.pem
+    owner: root
+    group: ejabberd
+    mode: "0640"
+  no_log: true
+  diff: false
+  notify: Restart ejabberd
+
+- name: Install the public lab certificate authority
+  ansible.builtin.copy:
+    src: "{{ lookup('ansible.builtin.env', 'LAB8_SECRETS_DIR', default=lookup('ansible.builtin.env', 'HOME') ~ '/.config/lab8-xmpp') | expanduser }}/lab-ca.crt"
+    dest: /etc/ejabberd/lab-ca.crt
+    owner: root
+    group: ejabberd
+    mode: "0644"
+  notify: Restart ejabberd
+
+- name: Configure ejabberd control and Erlang distribution
+  ansible.builtin.template:
+    src: ejabberdctl.cfg.j2
+    dest: /etc/ejabberd/ejabberdctl.cfg
+    owner: root
+    group: ejabberd
+    mode: "0640"
+  notify: Restart ejabberd
+
+- name: Configure XMPP, SQL and STARTTLS
+  ansible.builtin.template:
+    src: ejabberd.yml.j2
+    dest: /etc/ejabberd/ejabberd.yml
+    owner: root
+    group: ejabberd
+    mode: "0640"
+  no_log: true
+  diff: false
+  notify: Restart ejabberd
+
+- name: Enable the ejabberd service
+  ansible.builtin.systemd_service:
+    name: ejabberd
+    enabled: true
+
+- name: Apply changed settings before checking service state
+  ansible.builtin.meta: flush_handlers
+
+- name: Keep ejabberd running even when configuration is unchanged
+  ansible.builtin.systemd_service:
+    name: ejabberd
+    state: started
+
+- name: Wait for ejabberd to accept local administration commands
+  ansible.builtin.command: /usr/sbin/ejabberdctl status
+  register: ejabberd_status
+  changed_when: false
+  until: ejabberd_status.rc == 0
+  retries: 20
+  delay: 3
+  when: not ansible_check_mode

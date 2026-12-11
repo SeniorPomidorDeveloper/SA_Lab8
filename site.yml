@@ -1,0 +1,141 @@
+---
+- name: Configure lab networking
+  hosts: all
+  any_errors_fatal: true
+  become: true
+  roles:
+    - common
+
+- name: Configure shared PostgreSQL
+  hosts: database
+  any_errors_fatal: true
+  become: true
+  vars_files:
+    - "{{ lookup('ansible.builtin.env', 'LAB8_SECRETS_DIR', default=lookup('ansible.builtin.env', 'HOME') ~ '/.config/lab8-xmpp') | expanduser }}/vault.yml"
+  roles:
+    - postgresql
+
+- name: Configure ejabberd one node at a time
+  hosts: xmpp
+  order: sorted
+  serial: 1
+  any_errors_fatal: true
+  become: true
+  vars_files:
+    - "{{ lookup('ansible.builtin.env', 'LAB8_SECRETS_DIR', default=lookup('ansible.builtin.env', 'HOME') ~ '/.config/lab8-xmpp') | expanduser }}/vault.yml"
+  roles:
+    - ejabberd
+  post_tasks:
+    - name: Wait for the shared SQL schema
+      become: true
+      become_user: postgres
+      delegate_to: "{{ groups['database'][0] }}"
+      community.postgresql.postgresql_query:
+        login_db: "{{ lab_postgresql_database }}"
+        query: "SELECT to_regclass('public.users') IS NOT NULL AND to_regclass('public.archive') IS NOT NULL AS ready"
+      register: lab_sql_schema
+      until: lab_sql_schema is succeeded and lab_sql_schema.query_result[0].ready
+      retries: 20
+      delay: 3
+      when: not ansible_check_mode
+
+- name: Maintain cluster membership and shared XMPP accounts
+  hosts: xmpp
+  any_errors_fatal: true
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('ansible.builtin.env', 'LAB8_SECRETS_DIR', default=lookup('ansible.builtin.env', 'HOME') ~ '/.config/lab8-xmpp') | expanduser }}/vault.yml"
+  tasks:
+    - name: Inspect cluster membership on both nodes
+      ansible.builtin.command: /usr/sbin/ejabberdctl list_cluster_detailed
+      register: lab_cluster_details
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Parse known Erlang node names
+      ansible.builtin.set_fact:
+        lab_known_nodes: "{{ lab_cluster_details.stdout | ejabberd_cluster_nodes }}"
+        lab_expected_nodes: "{{ groups['xmpp'] | map('extract', hostvars, 'ejabberd_node') | sort }}"
+      when: not ansible_check_mode
+
+    - name: Require compatible cluster membership before making changes
+      ansible.builtin.assert:
+        that:
+          - >-
+            (hostvars[lab_xmpp_seed].lab_known_nodes == lab_expected_nodes
+            and hostvars[lab_xmpp_joiner].lab_known_nodes == lab_expected_nodes)
+            or
+            (hostvars[lab_xmpp_seed].lab_known_nodes == [hostvars[lab_xmpp_seed].ejabberd_node]
+            and hostvars[lab_xmpp_joiner].lab_known_nodes == [hostvars[lab_xmpp_joiner].ejabberd_node])
+        fail_msg: >-
+          Unexpected cluster membership. Expected {{ lab_expected_nodes | to_json }}.
+          {{ lab_xmpp_seed }} knows {{ hostvars[lab_xmpp_seed].lab_known_nodes | to_json }}.
+          {{ lab_xmpp_joiner }} knows {{ hostvars[lab_xmpp_joiner].lab_known_nodes | to_json }}.
+          list_cluster_detailed on {{ inventory_hostname }} returned {{ lab_cluster_details.stdout | to_json }}.
+      when: not ansible_check_mode
+
+    - name: Join the second node during initial cluster formation
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/ejabberdctl
+          - --no-timeout
+          - join_cluster
+          - "{{ hostvars[lab_xmpp_seed].ejabberd_node }}"
+      changed_when: true
+      when:
+        - not ansible_check_mode
+        - inventory_hostname == lab_xmpp_joiner
+        - lab_known_nodes == [ejabberd_node]
+
+    - name: Verify that both cluster members are running
+      ansible.builtin.command: /usr/sbin/ejabberdctl list_cluster
+      register: lab_running_nodes
+      changed_when: false
+      until: lab_running_nodes.rc == 0 and (lab_running_nodes.stdout | ejabberd_cluster_nodes) == lab_expected_nodes
+      retries: 20
+      delay: 3
+      when: not ansible_check_mode
+
+    - name: Read existing XMPP accounts from the shared database
+      become: true
+      become_user: postgres
+      delegate_to: "{{ groups['database'][0] }}"
+      community.postgresql.postgresql_query:
+        login_db: "{{ lab_postgresql_database }}"
+        query: SELECT username FROM public.users WHERE username = ANY(%s)
+        positional_args:
+          - "{{ lab_xmpp_users }}"
+      register: lab_account_rows
+      when:
+        - not ansible_check_mode
+        - inventory_hostname == lab_xmpp_seed
+
+    - name: Register only missing XMPP accounts
+      become: true
+      become_user: postgres
+      delegate_to: "{{ groups['database'][0] }}"
+      community.postgresql.postgresql_query:
+        login_db: "{{ lab_postgresql_database }}"
+        session_role: "{{ lab_postgresql_user }}"
+        query: "{{ lookup('ansible.builtin.file', inventory_dir ~ '/../roles/ejabberd/files/ensure-xmpp-account.sql') }}"
+        named_args: "{{ vault_xmpp_passwords[item] | ejabberd_scram | combine({'username': item}) }}"
+      no_log: true
+      loop: "{{ lab_xmpp_users }}"
+      when:
+        - not ansible_check_mode
+        - inventory_hostname == lab_xmpp_seed
+        - item not in (lab_account_rows.query_result | map(attribute='username'))
+
+    - name: Verify both nodes see the shared user accounts
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/ejabberdctl
+          - registered_users
+          - "{{ lab_xmpp_domain }}"
+      register: lab_ejabberd_users
+      changed_when: false
+      until: lab_ejabberd_users.rc == 0 and (lab_xmpp_users | difference(lab_ejabberd_users.stdout_lines) | length == 0)
+      retries: 10
+      delay: 3
+      when: not ansible_check_mode

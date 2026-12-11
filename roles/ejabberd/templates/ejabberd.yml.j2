@@ -1,0 +1,36 @@
+hosts:
+  - {{ lab_xmpp_domain | to_json }}
+certfiles:
+  - /etc/ejabberd/lab-server.pem
+ca_file: /etc/ejabberd/lab-ca.crt
+listen:
+  - port: {{ lab_xmpp_port }}
+    ip: {{ ansible_host | to_json }}
+    module: ejabberd_c2s
+    starttls_required: true
+s2s_access: none
+auth_method: sql
+auth_password_format: scram
+auth_scram_hash: sha
+auth_cache_missed: false
+sql_type: pgsql
+sql_server: {{ (groups['database'][0] ~ '.' ~ lab_dns_suffix) | to_json }}
+sql_port: {{ lab_postgresql_port }}
+sql_database: {{ lab_postgresql_database | to_json }}
+sql_username: {{ lab_postgresql_user | to_json }}
+sql_password: {{ vault_postgresql_password | to_json }}
+sql_pool_size: {{ ejabberd_sql_pool_size }}
+new_sql_schema: false
+update_sql_schema: {{ (inventory_hostname == lab_xmpp_seed) | lower }}
+modules:
+  mod_admin_extra: {}
+  mod_disco: {}
+  mod_mam:
+    db_type: sql
+    default: always
+  mod_offline:
+    db_type: sql
+  mod_ping: {}
+  mod_roster:
+    db_type: sql
+  mod_caps: {}

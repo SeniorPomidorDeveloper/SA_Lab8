@@ -1,0 +1,42 @@
+---
+- name: Add lab hosts to local name resolution
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '^\S+\s+{{ (item ~ "." ~ lab_dns_suffix) | regex_escape }}(\s|$)'
+    line: "{{ hostvars[item].ansible_host }} {{ item }}.{{ lab_dns_suffix }}"
+  loop: "{{ groups['all'] }}"
+
+- name: Refresh the APT package index
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  changed_when: false
+
+- name: Recover an incomplete APT index before installing packages
+  ansible.builtin.script:
+    cmd: ensure-apt-index.sh
+    executable: /bin/sh
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Install nftables
+  ansible.builtin.apt:
+    name: nftables
+    state: present
+    install_recommends: false
+
+- name: Install lab firewall
+  ansible.builtin.template:
+    src: nftables.conf.j2
+    dest: /etc/nftables.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/nft -c -f %s
+  notify: Reload lab firewall
+
+- name: Start and enable lab firewall
+  ansible.builtin.systemd_service:
+    name: nftables
+    state: started
+    enabled: true
