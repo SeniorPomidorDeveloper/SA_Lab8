@@ -1,0 +1,91 @@
+---
+- name: Verify the two ejabberd instances
+  hosts: xmpp
+  gather_facts: false
+  become: true
+  vars_files:
+    - "{{ lookup('ansible.builtin.env', 'LAB8_SECRETS_DIR', default=lookup('ansible.builtin.env', 'HOME') ~ '/.config/lab8-xmpp') | expanduser }}/vault.yml"
+  tasks:
+    - name: Inspect the service
+      ansible.builtin.service_facts:
+
+    - name: Inspect Erlang cookie permissions
+      ansible.builtin.stat:
+        path: /var/lib/ejabberd/.erlang.cookie
+        get_checksum: false
+        get_mime: false
+      register: molecule_cookie
+
+    - name: Inspect the public lab certificate authority
+      ansible.builtin.stat:
+        path: /etc/ejabberd/lab-ca.crt
+        checksum_algorithm: sha256
+      register: molecule_lab_ca
+
+    - name: Inspect the SQL pool size without reading the SQL password
+      ansible.builtin.command:
+        argv: [grep, '^sql_pool_size:', /etc/ejabberd/ejabberd.yml]
+      register: molecule_pool
+      changed_when: false
+
+    - name: Inspect running cluster members
+      ansible.builtin.command: /usr/sbin/ejabberdctl list_cluster
+      register: molecule_cluster
+      changed_when: false
+
+    - name: Read registered users from ejabberd
+      ansible.builtin.command:
+        argv: [/usr/sbin/ejabberdctl, registered_users, "{{ lab_xmpp_domain }}"]
+      register: molecule_users
+      changed_when: false
+
+    - name: Verify that both ejabberd nodes accept the lab account passwords
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/ejabberdctl
+          - check_password
+          - "{{ item }}"
+          - "{{ lab_xmpp_domain }}"
+          - "{{ vault_xmpp_passwords[item] }}"
+      changed_when: false
+      no_log: true
+      loop: "{{ lab_xmpp_users }}"
+
+    - name: Verify file permissions, host parameters and shared state
+      ansible.builtin.assert:
+        that:
+          - "'ejabberd.service' in ansible_facts.services"
+          - ansible_facts.services['ejabberd.service'].state == 'running'
+          - molecule_cookie.stat.mode == '0400'
+          - molecule_cookie.stat.pw_name == 'ejabberd'
+          - >-
+            molecule_lab_ca.stat.checksum ==
+            (lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'LAB8_SECRETS_DIR') ~ '/lab-ca.crt', rstrip=false) | hash('sha256'))
+          - >-
+            molecule_pool.stdout == ('sql_pool_size: ' ~ ejabberd_sql_pool_size)
+          - (molecule_cluster.stdout | ejabberd_cluster_nodes) == (groups['xmpp'] | map('extract', hostvars, 'ejabberd_node') | sort)
+          - lab_xmpp_users | difference(molecule_users.stdout_lines) | length == 0
+
+    - name: Verify STARTTLS and the certificate for the shared domain
+      become: false
+      delegate_to: localhost
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - s_client
+          - -starttls
+          - xmpp
+          - -connect
+          - "{{ hostvars[inventory_hostname].ansible_host }}:{{ lab_xmpp_port }}"
+          - -xmpphost
+          - "{{ lab_xmpp_domain }}"
+          - -servername
+          - "{{ lab_xmpp_domain }}"
+          - -CAfile
+          - "{{ lookup('ansible.builtin.env', 'LAB8_SECRETS_DIR') }}/lab-ca.crt"
+          - -verify_hostname
+          - "{{ lab_xmpp_domain }}"
+          - -verify_return_error
+        stdin: ""
+        stdin_add_newline: false
+      changed_when: false

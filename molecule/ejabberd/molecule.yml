@@ -1,0 +1,15 @@
+---
+scenario:
+  test_sequence:
+    - syntax
+    - converge
+    - idempotence
+    - verify
+ansible:
+  env:
+    ANSIBLE_CONFIG: "${MOLECULE_PROJECT_DIRECTORY}/ansible.cfg"
+  executor:
+    args:
+      ansible_playbook:
+        - "--inventory=${MOLECULE_PROJECT_DIRECTORY}/inventory/hosts.yml"
+        - "--vault-password-file=${LAB8_SECRETS_DIR}/vault-password"
